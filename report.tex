@@ -1,0 +1,718 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{bm}
+\usepackage{microtype}
+
+\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue}
+
+\title{\textbf{Linear Algebra Fall 2026 --- Semester Project}\\
+\large Linear Regression \& the Rayleigh Quotient}
+\author{Daniyal Ali (24-3123) \and Talha Anwar (24-3080) \and Muhammad Ibrahim Shoaib (24-3046)}
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+%=============================================================
+\section{Introduction}
+%=============================================================
+
+This project explores two central themes of applied linear algebra: linear regression and the
+Rayleigh quotient.
+
+Part~A implements linear regression on the Auto~MPG dataset from first principles using three
+distinct methods --- the normal equations, QR decomposition, and batch gradient descent ---
+and compares them with scikit-learn. The goal is to understand not just the mechanics of each
+solver but the geometry behind least squares: why the optimal fit is an orthogonal projection,
+why condition numbers govern numerical stability, and why feature scaling is essential for
+gradient-based optimisation.
+
+Part~B studies the Rayleigh quotient $R(A,\mathbf{x}) = \mathbf{x}^\top A \mathbf{x} /
+\mathbf{x}^\top \mathbf{x}$ and applies it to the Wine dataset in three contexts: principal
+component analysis (PCA), Fisher's linear discriminant analysis (LDA), and spectral graph
+partitioning. Each application reduces to an eigenvalue problem, and the Rayleigh quotient
+provides both the theoretical framework and a practical computational tool.
+
+%=============================================================
+\section{Part A: Linear Regression from Scratch}
+%=============================================================
+
+\subsection{Task A1: Data Preparation}
+
+The Auto~MPG dataset contains 398 car records from 1970--1982 with seven numeric features
+(cylinders, displacement, horsepower, weight, acceleration, model\_year) and one categorical
+feature (origin: USA, Europe, Japan). The target is fuel efficiency in miles per gallon (mpg).
+
+\subsubsection*{Cleaning}
+Six rows with missing \texttt{horsepower} values were removed, leaving 392 samples. The
+\texttt{name} column was dropped as it is an identifier with no predictive value.
+
+\subsubsection*{One-hot encoding and the dummy variable trap}
+The categorical feature \texttt{origin} has three levels. If we create three binary dummy
+columns $d_1, d_2, d_3$ and also include an intercept column of ones, we have the exact
+linear dependence
+\[
+    d_1 + d_2 + d_3 = \mathbf{1},
+\]
+so the design matrix $\mathbf{X}$ has a column that is a linear combination of the others.
+This makes $\mathbf{X}^\top \mathbf{X}$ singular (rank-deficient), so the normal equations
+$\mathbf{X}^\top\mathbf{X}\bm{\theta} = \mathbf{X}^\top\mathbf{y}$ have no unique solution ---
+infinitely many $\bm{\theta}$ satisfy them. Numerically, the smallest singular value of
+$\mathbf{X}$ with all three dummies plus intercept is $\approx 2.66 \times 10^{-15}$,
+confirming near-singularity. Dropping one dummy column removes the dependency; we drop
+\texttt{origin\_usa} and retain \texttt{origin\_europe} and \texttt{origin\_japan}.
+
+\subsubsection*{Correlation structure}
+Figure~\ref{fig:heatmap} shows the feature correlation heatmap. Cylinders, displacement,
+horsepower, and weight form a tightly correlated cluster ($r > 0.85$). Acceleration and
+model\_year are moderately correlated with mpg but weakly correlated with the first group.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{correlation_heatmap.png}
+    \caption{Feature correlation heatmap. The group \{cylinders, displacement, horsepower,
+    weight\} is highly internally correlated ($r > 0.85$).}
+    \label{fig:heatmap}
+\end{figure}
+
+\subsubsection*{Train/test split and standardisation}
+The data were split 80/20 (random\_state=42), giving 313 training and 79 test samples.
+Features were standardised to zero mean and unit variance using \emph{training-set statistics
+only}. The test set was then transformed with the same mean and standard deviation.
+
+\textbf{Why not use test-set statistics?} The test set represents unseen future data. If we
+computed the mean and standard deviation from the test set and used them during training, we
+would be leaking information about the test distribution into the model --- a form of data
+contamination called \emph{data leakage}. This would make the test-set evaluation optimistic
+and not representative of true generalisation performance. In practice, we never have access
+to future data at training time, so the correct procedure is to standardise using only
+training statistics and apply those same parameters to any new data.
+
+After standardisation the design matrix $\mathbf{X} \in \mathbb{R}^{313 \times 9}$ was
+formed by prepending a column of ones for the intercept.
+
+%------------------------------------------------------
+\subsection{Task A2: Normal Equations}
+
+\subsubsection*{Derivation}
+We minimise the squared residual loss:
+\[
+    \mathcal{L}(\bm{\theta}) = \|\mathbf{X}\bm{\theta} - \mathbf{y}\|_2^2
+    = \bm{\theta}^\top \mathbf{X}^\top \mathbf{X} \bm{\theta}
+    - 2\bm{\theta}^\top \mathbf{X}^\top \mathbf{y}
+    + \mathbf{y}^\top \mathbf{y}.
+\]
+Taking the gradient with respect to $\bm{\theta}$ and setting it to zero:
+\[
+    \nabla_{\bm{\theta}}\mathcal{L} = 2\mathbf{X}^\top \mathbf{X}\bm{\theta}
+    - 2\mathbf{X}^\top \mathbf{y} = \mathbf{0}.
+\]
+This gives the \textbf{normal equations}:
+\[
+    \boxed{\mathbf{X}^\top \mathbf{X}\bm{\theta} = \mathbf{X}^\top \mathbf{y}.}
+\]
+Since $\mathbf{X}$ has full column rank, $\mathbf{X}^\top \mathbf{X}$ is symmetric positive
+definite and the solution is unique. The Hessian is $\nabla^2\mathcal{L} =
+2\mathbf{X}^\top\mathbf{X} \succ 0$, confirming this is a global minimum. We solve with
+\texttt{np.linalg.solve}, forming no explicit inverse.
+
+\subsubsection*{Condition numbers and numerical stability}
+The condition number $\kappa(A) = \sigma_{\max}/\sigma_{\min}$ measures how much a small
+perturbation in the right-hand side amplifies the error in the solution. For our data:
+\[
+    \kappa(\mathbf{X}) \approx 12.26, \qquad
+    \kappa(\mathbf{X}^\top\mathbf{X}) \approx 150.37, \qquad
+    \kappa(\mathbf{X})^2 \approx 150.37.
+\]
+The relationship $\kappa(\mathbf{X}^\top\mathbf{X}) = \kappa(\mathbf{X})^2$ holds because
+the singular values of $\mathbf{X}^\top\mathbf{X}$ are the squares of those of $\mathbf{X}$.
+This squaring of the condition number is the fundamental numerical disadvantage of solving the
+normal equations directly: a floating-point error of size $\epsilon_{\text{mach}}$ in the
+right-hand side $\mathbf{X}^\top\mathbf{y}$ can produce an error of size
+$\kappa(\mathbf{X}^\top\mathbf{X})\,\epsilon_{\text{mach}} \approx \kappa(\mathbf{X})^2
+\epsilon_{\text{mach}}$ in the solution. QR avoids this squaring and therefore achieves a
+solution with error proportional to $\kappa(\mathbf{X})\,\epsilon_{\text{mach}}$ --- the
+best possible for the given problem.
+
+\textbf{What happens without standardisation?} On raw (unstandardised) features the
+condition number of $H = \frac{1}{n}\mathbf{X}^\top\mathbf{X}$ rises to approximately
+$7.8 \times 10^9$. The normal equations would still produce a correct solution for
+well-conditioned problems, but gradient descent becomes impractical: the required learning
+rate drops to $\sim 10^{-7}$ and convergence is glacially slow.
+
+%------------------------------------------------------
+\subsection{Task A3: QR Decomposition}
+
+\subsubsection*{Modified Gram--Schmidt}
+Modified Gram--Schmidt (MGS) is numerically more stable than classical Gram--Schmidt because
+it orthogonalises against the \emph{already-updated} columns rather than the original ones.
+In classical GS, rounding errors in early vectors accumulate and can cause near-linear
+dependence among the computed $\mathbf{q}_j$. MGS mitigates this by using the most recent
+orthonormal vector at each subtraction step.
+
+The factorisation gives $\mathbf{X} = \mathbf{Q}\mathbf{R}$ with $\mathbf{Q}^\top\mathbf{Q}
+= \mathbf{I}$ and $\mathbf{R}$ upper triangular. The least-squares solution follows from
+substituting into the normal equations:
+\[
+    \mathbf{X}^\top\mathbf{X}\bm{\theta} = \mathbf{X}^\top\mathbf{y}
+    \;\Longrightarrow\;
+    \mathbf{R}^\top\mathbf{Q}^\top\mathbf{Q}\mathbf{R}\bm{\theta} = \mathbf{R}^\top\mathbf{Q}^\top\mathbf{y}
+    \;\Longrightarrow\;
+    \mathbf{R}\bm{\theta} = \mathbf{Q}^\top\mathbf{y},
+\]
+solved by back substitution. Verification gave:
+\[
+    \|\mathbf{Q}^\top\mathbf{Q} - \mathbf{I}\| \approx 3.86\times10^{-15}, \qquad
+    \|\mathbf{Q}\mathbf{R} - \mathbf{X}\| \approx 5.14\times10^{-15},
+\]
+both at machine-epsilon level. The QR and normal-equations solutions agree to within
+$1.38\times10^{-14}$.
+
+\textbf{Why is QR preferred?} Because it works with $\mathbf{X}$ directly rather than
+$\mathbf{X}^\top\mathbf{X}$, the effective condition number is $\kappa(\mathbf{X})$ rather
+than $\kappa(\mathbf{X})^2$. For our data this means an error amplification of $\sim 12$
+rather than $\sim 150$.
+
+%------------------------------------------------------
+\subsection{Task A4: Gradient Descent}
+
+Batch gradient descent minimises $J(\bm{\theta}) = \frac{1}{2n}
+\|\mathbf{X}\bm{\theta}-\mathbf{y}\|_2^2$ via:
+\[
+    \bm{\theta}_{k+1} = \bm{\theta}_k - \frac{\eta}{n}\mathbf{X}^\top(\mathbf{X}\bm{\theta}_k - \mathbf{y}).
+\]
+
+\subsubsection*{Convergence analysis}
+The Hessian of $J$ is $H = \frac{1}{n}\mathbf{X}^\top\mathbf{X}$, a symmetric positive
+semidefinite matrix. Gradient descent converges if and only if $\eta < 2/\lambda_{\max}(H)$.
+The error at step $k$ satisfies:
+\[
+    \|\bm{\theta}_k - \bm{\theta}^*\| \leq
+    \left(1 - \eta\lambda_{\min}(H)\right)^k \|\bm{\theta}_0 - \bm{\theta}^*\|,
+\]
+so the asymptotic convergence factor per step is $\max(|1 - \eta\lambda_{\min}|,
+|1 - \eta\lambda_{\max}|)$, minimised at $\eta^* = 2/(\lambda_{\min}+\lambda_{\max})$.
+
+With our standardised data $\lambda_{\max}(H) \approx 4.90$, giving a threshold
+$\eta^* = 2/4.90 \approx 0.408$. Figure~\ref{fig:gd} confirms: rates below the threshold
+converge and the rate just above it diverges immediately.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.80\textwidth]{gradient_descent_loss.png}
+    \caption{Loss $J(\bm{\theta})$ vs.\ iteration for different learning rates (log scale).
+    The rate just above $2/\lambda_{\max}$ diverges.}
+    \label{fig:gd}
+\end{figure}
+
+\subsubsection*{Effect of standardisation on convergence}
+The convergence speed of gradient descent depends critically on the condition number
+$\kappa(H) = \lambda_{\max}(H)/\lambda_{\min}(H)$:
+
+\begin{itemize}[noitemsep]
+    \item \textbf{Standardised}: $\kappa(H) \approx 150$. Learning rate $\eta = 0.1$
+          converges to machine precision in 50{,}000 iterations (about 2 seconds).
+    \item \textbf{Unstandardised}: $\kappa(H) \approx 7.8 \times 10^9$. The required
+          learning rate is $\eta \approx 10^{-7}$ to avoid divergence. Even then convergence
+          is extremely slow because the loss landscape is a highly elongated ellipsoid:
+          large steps along the flat (small-eigenvalue) directions cause oscillation along
+          the steep (large-eigenvalue) directions.
+\end{itemize}
+
+Geometrically, standardisation rescales the axes of the loss ellipsoid to be more circular,
+allowing a single learning rate to make good progress in all directions simultaneously.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.80\textwidth]{gd_std_vs_unstd.png}
+    \caption{Convergence comparison: standardised vs.\ unstandardised features.}
+    \label{fig:gd_std}
+\end{figure}
+
+%------------------------------------------------------
+\subsection{Task A5: Comparison with scikit-learn}
+
+Table~\ref{tab:comparison} compares all four methods on the test set.
+
+\begin{table}[H]
+\centering
+\caption{Comparison of regression methods on the Auto~MPG test set (actual computed values).}
+\label{tab:comparison}
+\begin{tabular}{lrrrrrr}
+\toprule
+Method & Intercept & Max$|\Delta\bm{\theta}|$ & MSE & RMSE & MAE & $R^2$ \\
+\midrule
+Normal Equations & 23.5994 & $0.000000$ & 10.6023 & 3.2561 & 2.4620 & 0.7923 \\
+QR               & 23.5994 & $0.000000$ & 10.6023 & 3.2561 & 2.4620 & 0.7923 \\
+Gradient Descent & 23.5994 & $3.55\times10^{-14}$ & 10.6023 & 3.2561 & 2.4620 & 0.7923 \\
+scikit-learn     & 23.5994 & ---                  & 10.6023 & 3.2561 & 2.4620 & 0.7923 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All four methods produce numerically identical predictions. The normal equations and QR are
+fastest for this problem size. Gradient descent (50{,}000 iterations, $\eta=0.1$) matches
+machine precision but takes $\sim$2 seconds, reflecting the overhead of iterative
+optimisation. For larger problems, gradient descent (or stochastic variants) becomes
+preferable because factorisation methods scale as $O(n p^2 + p^3)$ while each GD step
+costs only $O(np)$.
+
+\textbf{Why do all methods give identical results?} Because the problem is convex with a
+unique global minimum. Any algorithm that correctly minimises the same objective must converge
+to the same $\bm{\theta}^*$. Differences only arise from finite-precision arithmetic and, for
+GD, from stopping before full convergence.
+
+%------------------------------------------------------
+\subsection{Task A6: Geometric Interpretation and Diagnostics}
+
+\subsubsection*{Orthogonal projection}
+The least-squares solution $\hat{\bm{\theta}}$ makes the residual
+$\mathbf{r} = \mathbf{y} - \mathbf{X}\hat{\bm{\theta}}$ orthogonal to every column of
+$\mathbf{X}$:
+\[
+    \mathbf{X}^\top \mathbf{r}
+    = \mathbf{X}^\top(\mathbf{y} - \mathbf{X}\hat{\bm{\theta}})
+    = \mathbf{X}^\top\mathbf{y} - \mathbf{X}^\top\mathbf{X}\hat{\bm{\theta}}
+    = \mathbf{0},
+\]
+where the last equality is exactly the normal equations. We confirmed numerically that
+$\max|\mathbf{X}^\top\mathbf{r}| \approx 7.43\times10^{-13}$.
+
+Geometrically, $\hat{\mathbf{y}} = \mathbf{X}\hat{\bm{\theta}}$ is the \emph{orthogonal
+projection} of $\mathbf{y}$ onto the column space $\text{col}(\mathbf{X})$. The residual
+$\mathbf{r} = \mathbf{y} - \hat{\mathbf{y}}$ lies in the orthogonal complement of
+$\text{col}(\mathbf{X})$, and by the Pythagorean theorem $\|\mathbf{y}\|^2 =
+\|\hat{\mathbf{y}}\|^2 + \|\mathbf{r}\|^2$. No other choice of $\bm{\theta}$ can produce a
+smaller residual norm, because any other vector in $\text{col}(\mathbf{X})$ is farther from
+$\mathbf{y}$ than its nearest point (the projection).
+
+\subsubsection*{Diagnostic plots}
+Figure~\ref{fig:diagnostics} shows the predicted-vs-actual and residuals-vs-predicted plots.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{diagnostics.png}
+    \caption{Left: predicted vs.\ actual MPG (points close to the diagonal indicate good fit).
+    Right: residuals vs.\ predicted MPG.}
+    \label{fig:diagnostics}
+\end{figure}
+
+The residual plot reveals two patterns. First, residuals for high-predicted-MPG cars tend to
+be larger in magnitude, suggesting mild \emph{heteroscedasticity} (non-constant variance).
+Second, there is a slight curved pattern rather than pure random scatter, indicating the
+true relationship between MPG and the features is not purely linear. A log transform of the
+target or polynomial feature terms would likely improve the fit. The $R^2 \approx 0.792$
+means our linear model explains about 79\% of the variance in test MPG --- reasonable but
+not perfect, consistent with the residual patterns observed.
+
+\subsubsection*{Coefficient interpretation and multicollinearity}
+After standardisation, coefficients are directly comparable. The three largest by absolute
+value are:
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{weight} ($-5.39$): heavier cars use more fuel --- same sign as marginal
+          correlation ($r = -0.83$). Largest magnitude reflects weight's strong predictive power
+          even after controlling for other features.
+    \item \textbf{model\_year} ($+2.89$): newer cars are more fuel-efficient, consistent
+          with positive marginal correlation ($r = +0.58$). Improvements in engine technology
+          over the 1970s and early 1980s drove this trend.
+    \item \textbf{displacement} ($+1.99$): \textbf{opposite sign} to its marginal correlation
+          ($r = -0.81$). Displacement correlates negatively with MPG on its own, but after
+          controlling for weight, cylinders, and horsepower (all highly correlated with
+          displacement), the \emph{partial} effect of displacement can become positive.
+\end{enumerate}
+
+\textbf{How multicollinearity causes sign flips.} When predictors are highly correlated,
+the design matrix $\mathbf{X}$ is nearly rank-deficient. The normal equations must apportion
+the total predictive power among correlated columns. The coefficient of variable $j$ measures
+its effect \emph{holding all other variables fixed}, which is a hypothetical scenario when
+the others are almost perfect linear functions of $j$. The coefficient can take any sign
+that mathematically satisfies the system, even if it contradicts the marginal correlation.
+This is a key diagnostic signal: sign reversals relative to univariate correlations almost
+always indicate multicollinearity.
+
+\subsubsection*{Scenario discussion}
+
+\textbf{Q: What would happen if we did not standardise features before gradient descent?}\\
+The Hessian $H$ would have $\lambda_{\max} \approx 10^7$ and $\kappa(H) \approx 7.8\times
+10^9$. The required learning rate would be $\eta < 2/\lambda_{\max} \approx 2\times10^{-7}$.
+At this tiny rate, convergence would require millions of iterations for the flat (small
+eigenvalue) directions. The loss landscape is an extremely elongated ellipsoid: the gradient
+points mostly along the steep directions and barely moves along the flat ones. Standardisation
+makes the ellipsoid nearly spherical by scaling all features to unit variance, so a single
+moderate learning rate works well in all directions.
+
+\textbf{Q: Why is QR numerically superior to the normal equations?}\\
+Solving the normal equations involves $\mathbf{X}^\top\mathbf{X}$, squaring the condition
+number to $\kappa(\mathbf{X})^2$. QR works directly with $\mathbf{X}$ so the effective
+condition number is $\kappa(\mathbf{X})$. For our data, $\kappa(\mathbf{X}) \approx 12$ vs.\
+$\kappa(\mathbf{X}^\top\mathbf{X}) \approx 150$. For ill-conditioned problems (e.g.\
+polynomial regression with high degree), this difference can be the difference between a
+correct solution and numerical garbage.
+
+\textbf{Q: Why does the residual plot show a curved pattern?}\\
+A curved residual pattern means the model's errors are not random --- they are correlated
+with the fitted values. This indicates the linear model is \emph{misspecified}: the true
+relationship is nonlinear. For MPG, the relationship with weight is roughly hyperbolic
+(fuel consumption $\propto$ weight, so MPG $\propto 1/\text{weight}$). Log-transforming
+MPG would linearise this relationship and remove the curvature in the residual plot.
+
+%=============================================================
+\section{Part B: The Rayleigh Quotient and Its Applications}
+%=============================================================
+
+\subsection{Task B1: Properties of the Rayleigh Quotient}
+
+For a symmetric matrix $A \in \mathbb{R}^{d \times d}$ and a nonzero vector $\mathbf{x}$:
+\[
+    R(A, \mathbf{x}) = \frac{\mathbf{x}^\top A \mathbf{x}}{\mathbf{x}^\top \mathbf{x}}.
+\]
+
+\subsubsection*{Bounds: $\lambda_{\min} \leq R(A,\mathbf{x}) \leq \lambda_{\max}$}
+Since $A$ is symmetric it has an orthonormal eigenbasis $\{v_i\}$ with real eigenvalues
+$\lambda_1 \leq \cdots \leq \lambda_d$. Write $\mathbf{x} = \sum_i c_i v_i$. Then:
+\[
+    R(A, \mathbf{x})
+    = \frac{\sum_i \lambda_i c_i^2}{\sum_i c_i^2}
+    \in [\lambda_{\min}, \lambda_{\max}],
+\]
+since it is a weighted average of the eigenvalues with non-negative weights $c_i^2 / \sum_j
+c_j^2$ that sum to one. The bounds are tight: $R(A,v_1) = \lambda_{\min}$ and
+$R(A,v_d) = \lambda_{\max}$. Figure~\ref{fig:rq_hist} confirms this empirically over
+10{,}000 random unit vectors on the Wine covariance matrix $C$ ($\lambda_{\min} \approx
+0.104$, $\lambda_{\max} \approx 4.732$).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.72\textwidth]{rayleigh_histogram.png}
+    \caption{Distribution of $R(C,\mathbf{x})$ for 10{,}000 random unit vectors. All values
+    lie in $[\lambda_{\min}, \lambda_{\max}]$ as predicted by theory.}
+    \label{fig:rq_hist}
+\end{figure}
+
+\subsubsection*{Proof: stationary points are eigenvectors}
+Differentiating $R(A,\mathbf{x})$ with respect to $\mathbf{x}$ using the quotient rule and
+the symmetry of $A$ ($A^\top = A$):
+\[
+    \nabla_\mathbf{x} R(A, \mathbf{x})
+    = \frac{2(A\mathbf{x})\cdot(\mathbf{x}^\top\mathbf{x})
+           - 2(\mathbf{x}^\top A\mathbf{x})\mathbf{x}}
+           {(\mathbf{x}^\top\mathbf{x})^2}
+    = \frac{2}{\mathbf{x}^\top\mathbf{x}}
+      \Bigl(A\mathbf{x} - R(A,\mathbf{x})\,\mathbf{x}\Bigr).
+\]
+Setting $\nabla_\mathbf{x} R = \mathbf{0}$ gives $A\mathbf{x} = R(A,\mathbf{x})\,\mathbf{x}$,
+which is exactly the eigenvalue equation with $\lambda = R(A,\mathbf{x})$. Therefore the
+stationary points of the Rayleigh quotient are precisely the eigenvectors of $A$, and the
+stationary values are the corresponding eigenvalues. $\hfill\square$
+
+\subsubsection*{Quadratic accuracy}
+Figure~\ref{fig:rq_quad} shows $|R(C,\mathbf{x}) - \lambda|$ against perturbation size
+$\varepsilon$ on a log--log scale, with slope $\approx 1.98 \approx 2$.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.68\textwidth]{rayleigh_quadratic.png}
+    \caption{Quadratic accuracy of the Rayleigh quotient. Slope $\approx 2$ on log--log scale.}
+    \label{fig:rq_quad}
+\end{figure}
+
+\textbf{Why the slope is 2.} Let $v$ be an eigenvector with eigenvalue $\lambda$ and
+$\|\mathbf{x} - v\| = O(\varepsilon)$. Write $\mathbf{x} = v + \varepsilon\mathbf{w}$ with
+$\|\mathbf{w}\|=1$. Then:
+\[
+    R(A, v + \varepsilon\mathbf{w})
+    = \frac{(v + \varepsilon w)^\top A (v + \varepsilon w)}
+           {(v + \varepsilon w)^\top (v + \varepsilon w)}
+    = \frac{\lambda + \varepsilon^2 R(A,w)}
+           {1 + \varepsilon^2}
+    = \lambda + O(\varepsilon^2).
+\]
+The first-order terms vanish because $v$ is a stationary point (eigenvector). This quadratic
+accuracy means the Rayleigh quotient gives an eigenvalue estimate that is \emph{two orders
+better} than the eigenvector estimate, making it ideal for iterative algorithms like RQI that
+use it as a shift.
+
+%------------------------------------------------------
+\subsection{Task B2: Eigenvalue Algorithms}
+
+\subsubsection*{Power iteration}
+Starting from a random unit vector $\mathbf{x}_0$, power iteration applies:
+\[
+    \mathbf{x}_{k+1} = \frac{A\mathbf{x}_k}{\|A\mathbf{x}_k\|}, \qquad
+    \lambda_k = R(A, \mathbf{x}_k).
+\]
+Writing $\mathbf{x}_0 = \sum_i c_i v_i$, repeated multiplication by $A$ amplifies the
+$v_1$ component by $\lambda_1^k$ and all others by $\lambda_i^k$. The ratio of the
+second-largest to largest component shrinks as $|\lambda_2/\lambda_1|^k$, so convergence
+is linear with rate $|\lambda_2/\lambda_1|$. For the Wine covariance matrix this ratio is
+$\approx 0.531$, meaning the error halves every $\sim$1.3 iterations on average. We observed
+convergence to machine precision in 45 iterations.
+
+\subsubsection*{Rayleigh Quotient Iteration (RQI)}
+RQI shifts $A$ by the current eigenvalue estimate and applies the inverse:
+\[
+    (A - \mu_k I)\,\mathbf{y} = \mathbf{x}_k, \qquad
+    \mathbf{x}_{k+1} = \mathbf{y}/\|\mathbf{y}\|, \qquad
+    \mu_{k+1} = R(A, \mathbf{x}_{k+1}).
+\]
+The key insight is that if $\mu_k = \lambda_j + \delta$ (error $\delta$ in the eigenvalue
+estimate), then $(A - \mu_k I)^{-1}$ has eigenvalue $(\lambda_i - \mu_k)^{-1}$ for each
+eigenvector. The effective convergence ratio is:
+\[
+    \frac{|\lambda_j - \mu_k|}{|\lambda_i - \mu_k|}
+    = \frac{|\delta|}{|\lambda_i - \lambda_j - \delta|}
+    \to 0 \text{ as } \delta \to 0.
+\]
+Since the Rayleigh quotient gives $\delta = O(\varepsilon^2)$ (quadratic accuracy), the
+shift $\mu_k$ is an $O(\varepsilon^2)$ approximation to $\lambda_j$, and the resulting
+convergence of RQI is \emph{cubic} for symmetric matrices. We observed convergence in
+just \textbf{4 iterations} vs.\ 45 for power iteration.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.73\textwidth]{eigenvalue_convergence.png}
+    \caption{Eigenvalue error vs.\ iteration (semilog). Power iteration converges linearly;
+    RQI converges cubically.}
+    \label{fig:eig_conv}
+\end{figure}
+
+\textbf{Which eigenvalue does RQI converge to?} RQI converges to the eigenvalue whose
+eigenvector has the largest component in the starting vector $\mathbf{x}_0$, equivalently
+the eigenvalue \emph{closest to the initial Rayleigh quotient} $R(A,\mathbf{x}_0)$. A random
+starting vector will typically have the largest component along the dominant eigenvector and
+converge to $\lambda_{\max}$, but a vector deliberately perturbed towards a smaller
+eigenvector will converge to the corresponding eigenvalue instead. This sensitivity to
+initialisation is both a strength (targeted convergence) and a weakness (unpredictability)
+of RQI.
+
+%------------------------------------------------------
+\subsection{Task B3: PCA as Rayleigh Quotient Maximisation}
+
+\subsubsection*{Why the first PC maximises $R(C, \mathbf{x})$}
+For standardised data $\mathbf{X}$ with covariance matrix $C = \frac{1}{n-1}
+\mathbf{X}^\top\mathbf{X}$, the variance of the projection onto a unit vector $\mathbf{x}$
+is:
+\[
+    \text{Var}(\mathbf{X}\mathbf{x}) = \mathbf{x}^\top C \mathbf{x}
+    = R(C, \mathbf{x}) \quad (\text{since } \|\mathbf{x}\|=1).
+\]
+Maximising projected variance is therefore equivalent to maximising $R(C,\mathbf{x})$, whose
+maximum is $\lambda_{\max}(C)$ achieved at the corresponding eigenvector $v_1$ --- the first
+principal component.
+
+\subsubsection*{Deflation}
+After finding $v_1$, we deflate $C \leftarrow C - \lambda_1 v_1 v_1^\top$. This removes the
+contribution of $v_1$ from $C$ because $v_1 v_1^\top$ is the projection onto $v_1$, and
+$\lambda_1 v_1 v_1^\top$ is exactly the outer-product rank-1 term that $v_1$ contributes to
+the spectral decomposition of $C$. The deflated matrix has the same eigenvectors as $C$ but
+with $\lambda_1$ replaced by 0. Power iteration on the deflated matrix then finds $v_2$, and
+so on.
+
+Explained variance: PC1 $= 36.2\%$, PC2 $= 19.2\%$, PC3 $= 11.1\%$ (total $66.5\%$).
+Cosine similarity with scikit-learn: $|\cos\theta| = 1.000$ for all three components,
+confirming perfect agreement in direction.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.68\textwidth]{pca_projection.png}
+    \caption{2D PCA projection of Wine data coloured by cultivar class.}
+    \label{fig:pca}
+\end{figure}
+
+%------------------------------------------------------
+\subsection{Task B4: Fisher's Linear Discriminant}
+
+Fisher's criterion is the generalised Rayleigh quotient:
+\[
+    J(\mathbf{w}) = \frac{\mathbf{w}^\top S_B \mathbf{w}}{\mathbf{w}^\top S_W \mathbf{w}},
+\]
+where $S_B = \sum_c n_c (\bm{\mu}_c - \bm{\mu})(\bm{\mu}_c - \bm{\mu})^\top$ and
+$S_W = \sum_c \sum_{i \in c}(\mathbf{x}_i - \bm{\mu}_c)(\mathbf{x}_i - \bm{\mu}_c)^\top$.
+
+\subsubsection*{Reduction to standard eigenproblem via Cholesky}
+The generalised problem $S_B\mathbf{w} = \lambda S_W\mathbf{w}$ requires $S_W$ to be
+positive definite. We compute the Cholesky factorisation $S_W = LL^\top$ (condition number
+$\kappa(S_W) \approx 18.74$, so no regularisation needed). Substituting $\mathbf{w} =
+L^{-\top}\mathbf{v}$:
+\[
+    S_B L^{-\top}\mathbf{v} = \lambda LL^\top L^{-\top}\mathbf{v}
+    \quad\Longrightarrow\quad
+    \underbrace{L^{-1}S_B L^{-\top}}_{M}\mathbf{v} = \lambda\mathbf{v}.
+\]
+$M$ is symmetric, so we apply power iteration with deflation. The discriminant directions are
+recovered via $\mathbf{w}_k = L^{-\top}\mathbf{v}_k$ using triangular solves. Top eigenvalues
+of $M$: $\lambda_1 \approx 8.286$, $\lambda_2 \approx 3.814$.
+
+\textbf{What if $S_W$ is ill-conditioned?} If $\kappa(S_W) > 10^{10}$, the Cholesky
+factorisation becomes numerically unreliable. We regularise $S_W \leftarrow S_W + \varepsilon
+I$ with $\varepsilon = 10^{-6}$. This corresponds to adding a small uniform within-class
+variance to every direction, which prevents the discriminant from exploiting directions where
+the within-class spread is effectively zero (numerical noise).
+
+\subsubsection*{PCA vs.\ LDA: why LDA separates classes better}
+Figure~\ref{fig:pca_lda} shows the two projections side by side.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{pca_vs_lda.png}
+    \caption{Left: 2D PCA projection. Right: 2D LDA projection. LDA achieves far cleaner
+    class separation despite capturing less total variance.}
+    \label{fig:pca_lda}
+\end{figure}
+
+PCA maximises total variance $\mathbf{w}^\top C \mathbf{w}$ without regard to class
+membership. The directions of maximum variance may align with within-class spread rather
+than between-class separation. LDA maximises the \emph{ratio} of between-class to
+within-class variance: it explicitly seeks directions that push class means apart while
+keeping each class tight. The between-class/total variance ratio of our LDA projection
+($\approx 85.1\%$) far exceeds what PCA achieves on the same data, explaining the visually
+cleaner separation. Comparison with sklearn LDA gives $|\cos\theta| \approx 0.927$, which
+is the maximum achievable --- both methods span the same discriminant subspace but sklearn
+uses an SVD-based internal solver with a different basis normalisation convention.
+
+%------------------------------------------------------
+\subsection{Task B5: Spectral Graph Partitioning}
+
+\subsubsection*{Graph construction and the Laplacian}
+We use 130 samples from Wine classes 0 and 1. For the symmetric $k$-NN graph, $W_{ij} = 1$
+if $j \in \text{kNN}(i)$ or $i \in \text{kNN}(j)$. The graph Laplacian $L = D - W$ has the
+quadratic form:
+\[
+    \mathbf{x}^\top L \mathbf{x}
+    = \sum_{(i,j)\in E}(x_i - x_j)^2 \geq 0,
+\]
+so $L$ is positive semidefinite. Also $L\mathbf{1} = D\mathbf{1} - W\mathbf{1} = \mathbf{d}
+- \mathbf{d} = \mathbf{0}$, confirming $\mathbf{1}$ is always an eigenvector with eigenvalue
+0. The number of zero eigenvalues equals the number of connected components: a connected graph
+has exactly one zero eigenvalue ($\lambda_1 = 0$), and the next-smallest eigenvalue
+$\lambda_2 > 0$ measures how well-connected the graph is (the \emph{algebraic connectivity}).
+
+\subsubsection*{Fiedler vector and graph partitioning}
+The \emph{minimum-cut} problem --- find a partition $S, \bar{S}$ minimising the number of
+cut edges --- is NP-hard in general. The spectral relaxation replaces the binary partition
+vector $\mathbf{z} \in \{-1,+1\}^n$ with a continuous vector $\mathbf{x} \in \mathbb{R}^n$
+subject to $\|\mathbf{x}\|=1$ and $\mathbf{x} \perp \mathbf{1}$. Then:
+\[
+    \min_{\mathbf{x} \perp \mathbf{1},\, \|\mathbf{x}\|=1} \mathbf{x}^\top L \mathbf{x}
+    = \min_{\mathbf{x} \perp \mathbf{1},\, \|\mathbf{x}\|=1} R(L,\mathbf{x})
+    = \lambda_2(L),
+\]
+achieved by the Fiedler vector $\mathbf{f}_2$. Partitioning by the sign of $\mathbf{f}_2$
+gives an approximate minimum cut. We compute $\mathbf{f}_2$ by running power iteration on
+$\sigma I - L$ (with $\sigma = 2\max\deg$, shifting all eigenvalues to be positive and
+reversing their order) while projecting out $\mathbf{1}$ at every step.
+
+\subsubsection*{Results}
+Table~\ref{tab:spectral} shows results for $k \in \{5, 10, 20\}$.
+
+\begin{table}[H]
+\centering
+\caption{Spectral partitioning results for $k \in \{5,10,20\}$.}
+\label{tab:spectral}
+\begin{tabular}{ccccc}
+\toprule
+$k$ & $\lambda_2$ & Group sizes & Edges cut & Accuracy (\%) \\
+\midrule
+5  & 0.2867 & 64 / 66 & 20  & 96.15 \\
+10 & 0.9616 & 63 / 67 & 65  & 96.92 \\
+20 & 2.7523 & 61 / 69 & 156 & 98.46 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.68\textwidth]{spectral_partition.png}
+    \caption{Spectral partition ($k=10$) of Wine classes 0 and 1 in PCA coordinates.
+    Crosses mark misclassified samples.}
+    \label{fig:spectral}
+\end{figure}
+
+\subsubsection*{Effect of $k$ and scenario discussion}
+
+\textbf{Increasing $k$ raises $\lambda_2$}: denser graphs are harder to cut, reflecting
+stronger connectivity. Each node has more neighbours across both classes, requiring a
+partition that cuts more edges. Despite cutting more edges in absolute terms, denser graphs
+give better accuracy (98.5\% at $k=20$) because short-range noise connections are
+outweighed by the global neighbourhood structure.
+
+\textbf{Q: What if the graph is not connected?} If $L$ has more than one zero eigenvalue,
+the graph has disconnected components. The Fiedler vector would reflect the component
+structure rather than the class structure. We verified connectivity for all three $k$ values
+by checking that exactly one eigenvalue of $L$ is numerically zero ($\approx 10^{-15}$).
+
+\textbf{Q: Why does the Fiedler vector give a good approximation to the minimum cut?}
+The cut size of a partition $S, \bar{S}$ can be written as $\frac{n}{4}\mathbf{z}^\top
+L\mathbf{z}$ where $z_i = +1$ if $i \in S$ and $-1$ otherwise. Relaxing to continuous
+$\mathbf{x}$ and minimising gives the Fiedler vector. The sign of each component gives a
+natural binary partition. This relaxation is tight when the two classes are well-separated
+in feature space, which is the case here (accuracies $>96\%$).
+
+\textbf{Q: Why does larger $k$ improve accuracy?} With small $k$, the graph may contain
+noise edges (connections between samples from different classes that happen to be nearby).
+With larger $k$, the global neighbourhood structure dominates over local noise, and the
+Fiedler vector more faithfully recovers the true class boundary.
+
+%=============================================================
+\section{Conclusion}
+%=============================================================
+
+Part~A showed that normal equations, QR, and gradient descent all converge to the same
+unique least-squares solution. The key practical lessons are:
+
+\begin{itemize}[noitemsep]
+    \item The normal equations are elegant but square the condition number; QR maintains
+          $\kappa(\mathbf{X})$ and is numerically preferred.
+    \item Gradient descent requires $\eta < 2/\lambda_{\max}(H)$ and converges in
+          $O(\kappa(H)\log(1/\varepsilon))$ iterations; standardisation reduces $\kappa(H)$
+          from $\sim 10^9$ to $\sim 150$, making it practical.
+    \item Least squares is an orthogonal projection: $\mathbf{r} \perp \text{col}(\mathbf{X})$.
+    \item Multicollinearity causes coefficient sign reversals and makes individual
+          coefficients unreliable; the model is still predictive but interpretation requires care.
+\end{itemize}
+
+Part~B demonstrated that the Rayleigh quotient unifies eigenvalue theory and three major
+machine learning methods:
+
+\begin{itemize}[noitemsep]
+    \item Its stationary points are eigenvectors; its value has $O(\varepsilon^2)$ accuracy,
+          enabling cubic convergence in RQI.
+    \item PCA maximises projected variance $= R(C,\mathbf{x})$; LDA maximises the
+          generalised Rayleigh quotient $J(\mathbf{w}) = \mathbf{w}^\top S_B\mathbf{w} /
+          \mathbf{w}^\top S_W\mathbf{w}$, giving better class separation.
+    \item Spectral partitioning minimises $R(L,\mathbf{x})$ subject to
+          $\mathbf{x}\perp\mathbf{1}$, relaxing the NP-hard minimum-cut problem to a
+          tractable eigenvalue problem. The Fiedler vector achieves $>96\%$ accuracy in
+          recovering the true Wine class labels without ever using them.
+\end{itemize}
+
+%=============================================================
+\section*{References}
+\addcontentsline{toc}{section}{References}
+%=============================================================
+
+\begin{enumerate}
+    \item Strang, G.\ \textit{Linear Algebra and Its Applications}, 4th ed.\ Cengage, 2006.
+    \item Golub, G.H.\ and Van Loan, C.F.\ \textit{Matrix Computations}, 4th ed.\
+          Johns Hopkins University Press, 2013.
+    \item Trefethen, L.N.\ and Bau, D.\ \textit{Numerical Linear Algebra}. SIAM, 1997.
+    \item Von Luxburg, U.\ ``A Tutorial on Spectral Clustering.'' \textit{Statistics and
+          Computing}, 17(4):395--416, 2007.
+    \item scikit-learn documentation: \url{https://scikit-learn.org}
+    \item Auto MPG dataset (UCI): \url{https://archive.ics.uci.edu/dataset/9/auto+mpg}
+    \item Wine dataset (UCI): \url{https://archive.ics.uci.edu/dataset/109/wine}
+\end{enumerate}
+
+\end{document}
